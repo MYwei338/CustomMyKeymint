@@ -91,6 +91,12 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 take_daemon_lock
 
+# RKP Keybox auto-renew check cadence, in 2-second supervision ticks: first
+# check about 5 minutes after start (network may still be coming up), then
+# roughly hourly. The check itself is a no-op unless auto-renew is enabled
+# in config.toml and the installed RKP certificate is about to expire.
+renew_ticks=0
+
 while true; do
   TARGET=$(find_module_keymint)
   if [ -z "$TARGET" ]; then
@@ -113,6 +119,10 @@ while true; do
         kill -KILL "$child_pid" 2>/dev/null
       fi
       break
+    fi
+    renew_ticks=$((renew_ticks + 1))
+    if [ "$renew_ticks" -eq 150 ] || [ $((renew_ticks % 1800)) -eq 0 ]; then
+      "$TARGET" --rkp-auto-renew >/dev/null 2>&1 &
     fi
     sleep 2
   done

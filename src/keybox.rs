@@ -992,6 +992,43 @@ pub fn installed_keybox_inspector() -> Result<(KeyboxFileState, KeyboxInspector)
     Ok((state, keybox.inspector()))
 }
 
+/// Unix expiry (`not_after`) of the installed EC leaf certificate when the
+/// installed Keybox is a Google remotely-provisioned (RKP) chain. Returns
+/// `None` for bundled, factory-provisioned, unknown, or invalid Keyboxes so
+/// automatic renewal never replaces a Keybox it did not provision.
+pub fn installed_rkp_keybox_expiry() -> Result<Option<i64>> {
+    let contents = fs::read(KEYBOX_PATH)
+        .with_context(|| format!("failed to read keybox.xml from {KEYBOX_PATH}"))?;
+    if contents.len() > MAX_KEYBOX_XML_BYTES {
+        return Ok(None);
+    }
+    let Ok(xml) = str::from_utf8(&contents) else {
+        return Ok(None);
+    };
+    if is_bundled_keybox_xml(xml) {
+        return Ok(None);
+    }
+    let Ok(keybox) = KeyBox::from_xml_str(xml) else {
+        return Ok(None);
+    };
+    let Some(ec) = keybox.ec_info.as_ref() else {
+        return Ok(None);
+    };
+    if metadata_for_chain(&ec.chain).source != KeyboxSource::GoogleRemote {
+        return Ok(None);
+    }
+    let Some(leaf) = ec.chain.first() else {
+        return Ok(None);
+    };
+    let Ok((rest, parsed)) = parse_x509_certificate(&leaf.encoded_certificate) else {
+        return Ok(None);
+    };
+    if !rest.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(parsed.validity().not_after.timestamp()))
+}
+
 /// Ensure a validated copy of Google's status list exists in the persistent
 /// OMK data directory.  The copy is seeded from the build-time snapshot only
 /// when no local file exists; an existing file is never replaced merely

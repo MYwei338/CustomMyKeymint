@@ -211,6 +211,9 @@
 <string name="settings_strongbox_mask_desc">Hides the device StrongBox capability. Requires Zygisk Next; the key-attestation security module reporting unavailable is expected.</string>
 <string name="settings_strongbox_mask_saved">Saved. Reboot to apply the StrongBox feature mask.</string>
 <string name="settings_strongbox_mask_reboot_action">Reboot device</string>
+<string name="settings_rkp_auto_renew">Auto-renew RKP Keybox</string>
+<string name="settings_rkp_auto_renew_desc">When the installed remotely-provisioned Keybox certificate has at most one day of validity left, automatically issue and import a fresh one. Checked hourly.</string>
+<string name="settings_rkp_auto_renew_saved">Saved.</string>
 <string name="settings_export_logs">Export logs</string>
 <string name="settings_export_logs_desc">Collect OMK logs into a support archive on shared storage</string>
 <string name="prompt_logs_exported">Logs exported to %s</string>

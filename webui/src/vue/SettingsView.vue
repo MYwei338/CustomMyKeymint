@@ -118,8 +118,11 @@ const emit = defineEmits<{
 const logExportBusy = ref(false)
 const strongboxFeatureMask = ref<boolean | null>(null)
 const strongboxFeatureMaskBusy = ref(false)
+const rkpAutoRenew = ref<boolean | null>(null)
+const rkpAutoRenewBusy = ref(false)
 
 onMounted(() => { void loadStrongboxFeatureMask() })
+onMounted(() => { void loadRkpAutoRenew() })
 
 async function loadStrongboxFeatureMask(): Promise<void> {
   try {
@@ -155,6 +158,37 @@ async function setStrongboxFeatureMask(enabled: boolean): Promise<void> {
     })
   } finally {
     strongboxFeatureMaskBusy.value = false
+  }
+}
+
+async function loadRkpAutoRenew(): Promise<void> {
+  try {
+    rkpAutoRenew.value = await props.cli.getRkpAutoRenew()
+  } catch (error) {
+    void showSnackbar({
+      message: error instanceof Error ? error.message : String(error),
+      duration: 6000,
+    })
+  }
+}
+
+async function setRkpAutoRenew(enabled: boolean): Promise<void> {
+  if (rkpAutoRenewBusy.value || rkpAutoRenew.value === null) return
+  rkpAutoRenewBusy.value = true
+  try {
+    await props.cli.setRkpAutoRenew(enabled)
+    rkpAutoRenew.value = enabled
+    void showSnackbar({
+      message: translate('settings_rkp_auto_renew_saved', 'Saved.'),
+      duration: 3000,
+    })
+  } catch (error) {
+    void showSnackbar({
+      message: error instanceof Error ? error.message : String(error),
+      duration: 6000,
+    })
+  } finally {
+    rkpAutoRenewBusy.value = false
   }
 }
 
@@ -468,6 +502,20 @@ onBeforeUnmount(() => {
               'Hides the device StrongBox capability. Requires Zygisk Next; the key-attestation security module reporting unavailable is expected.',
             )"
             @update:model-value="setStrongboxFeatureMask"
+          >
+            <template #start>
+              <span class="settings-preference-icon"><MiuixIcon :icon="Tune" :size="22" /></span>
+            </template>
+          </MiuixSwitchPreference>
+          <MiuixSwitchPreference
+            :model-value="rkpAutoRenew ?? false"
+            :disabled="rkpAutoRenew === null || rkpAutoRenewBusy"
+            :title="translate('settings_rkp_auto_renew', 'Auto-renew RKP Keybox')"
+            :summary="translate(
+              'settings_rkp_auto_renew_desc',
+              'When the installed remotely-provisioned Keybox certificate has at most one day of validity left, automatically issue and import a fresh one. Checked hourly.',
+            )"
+            @update:model-value="setRkpAutoRenew"
           >
             <template #start>
               <span class="settings-preference-icon"><MiuixIcon :icon="Tune" :size="22" /></span>

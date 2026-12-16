@@ -211,6 +211,9 @@
 <string name="settings_strongbox_mask_desc">隐藏设备 StrongBox 功能支持，需要启用 Zygisk Next 使用，启用后密钥认证安全模块显示不可用是正常情况。</string>
 <string name="settings_strongbox_mask_saved">已保存。重启设备后 StrongBox 功能掩码生效。</string>
 <string name="settings_strongbox_mask_reboot_action">重启设备</string>
+<string name="settings_rkp_auto_renew">自动更新 RKP Keybox</string>
+<string name="settings_rkp_auto_renew_desc">当前远程密钥（RKP Keybox）证书剩余有效期不足一天时，自动重新签发并导入新密钥。每小时检查一次。</string>
+<string name="settings_rkp_auto_renew_saved">已保存。</string>
 <string name="settings_export_logs">导出日志</string>
 <string name="settings_export_logs_desc">将 OMK 日志打包保存到共享存储，便于反馈问题</string>
 <string name="prompt_logs_exported">日志已导出至 %s</string>

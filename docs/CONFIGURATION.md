@@ -542,6 +542,9 @@ retire_stale_keybox_bound_keys = true
 # Hide StrongBox from Android's system feature list (applies after a userspace
 # restart) and from OMK (applies when keymint restarts).
 mask_strongbox_feature = false
+# Automatically re-issue and import the local RKP Keybox when the installed
+# remotely-provisioned certificate has at most one day of validity left.
+auto_renew_rkp_keybox = false
 
 [crypto]
 # Redacted placeholders only. Keep the generated 64-character values.
@@ -1038,6 +1041,7 @@ empty value is valid. Its absence does not invalidate an available IMEI.
 | --- | --- |
 | `[main].log_level` | Restart keymint. |
 | `[main].mask_strongbox_feature` | Restart keymint from the WebUI toggle for the OMK StrongBox level, and reboot the device before the hidden feature disappears from the system feature list. |
+| `[main].auto_renew_rkp_keybox` | Applies to the next hourly auto-renew check; no restart required. |
 | `[main].force_skip_system_biometric_hat_verification` | Applies to new checks after a valid save. |
 | `[main].ta_operation_delay_ms`, `ta_generation_delay_ms`, `ta_control_delay_ms` | Apply to new TA calls after a valid save; invalid ranges retain the previous configuration. |
 | All `[crypto]` fields | Restart keymint; changing values can make keys unusable. |
@@ -1769,6 +1773,26 @@ Browser previews never execute these commands. Android arm64 is required;
 device and Google server acceptance must be tested on the actual firmware.
 The inherited V2 DICE validator recognizes Android 14, 15 and 16 profiles;
 an unknown future profile is rejected, not assumed compatible.
+
+### RKP Keybox auto-renew
+
+With `[main].auto_renew_rkp_keybox = true` (Settings page toggle **Auto-renew
+RKP Keybox**, off by default), the module daemon supervisor runs
+`keymint --rkp-auto-renew` about five minutes after start and then roughly
+hourly. The check is a no-op unless the installed Keybox is a Google
+remotely-provisioned (RKP) chain whose leaf certificate has at most one day
+of validity left; an already-expired certificate also counts as due. Bundled,
+factory-provisioned, and unknown Keyboxes are never replaced automatically.
+
+When renewal is due, a fresh Keybox is issued with the Auto protocol
+selection (no fingerprint metadata, no override) and imported immediately
+through the same installation path as manual **Import**; the keybox.xml
+watcher hot-reloads it without a restart, and the staged result is removed
+after a successful import. A failed check (for example, no network) changes
+nothing and is retried on the next hourly run. If issuance succeeds but the
+import fails, the staged result is kept for manual import. Each renewal is a
+new submission to Google's provisioning server and replaces the attestation
+identity, with the same existing-key semantics as manual import.
 
 The arm64 build embeds a DEX JAR compiled from `runtime/rkp/RkpV1Bridge.java`.
 Building requires the repository's nightly Rust toolchain, a JDK with

@@ -863,7 +863,31 @@ fn request_keymint_restart() {
     }
 }
 
+pub fn rkp_auto_renew_enabled() -> Result<bool> {
+    Ok(load_config_file()?.main.auto_renew_rkp_keybox)
+}
+
+pub fn rkp_auto_renew_state_json() -> Result<String> {
+    serde_json::to_string(&serde_json::json!({
+        "enabled": rkp_auto_renew_enabled()?
+    }))
+    .context("failed to encode RKP auto-renew state")
+}
+
+pub fn set_rkp_auto_renew(enabled: bool) -> Result<()> {
+    if unsafe { libc::geteuid() } != 0 {
+        bail!("saving RKP auto-renew settings requires root");
+    }
+    // No restart: the periodic renewal check reads config.toml on every run.
+    set_main_bool_to_path(Path::new(CONFIG_PATH), "auto_renew_rkp_keybox", enabled)?;
+    Ok(())
+}
+
 fn set_strongbox_feature_mask_to_path(path: &Path, enabled: bool) -> Result<bool> {
+    set_main_bool_to_path(path, "mask_strongbox_feature", enabled)
+}
+
+fn set_main_bool_to_path(path: &Path, key: &str, enabled: bool) -> Result<bool> {
     let _write_guard =
         CONFIG_FILE_WRITE_LOCK.lock().map_err(|_| anyhow!("config file write lock poisoned"))?;
     let existing = fs::read_to_string(path).context("failed to read config.toml")?;
@@ -873,7 +897,7 @@ fn set_strongbox_feature_mask_to_path(path: &Path, enabled: bool) -> Result<bool
         .get_mut("main")
         .and_then(toml::Value::as_table_mut)
         .ok_or_else(|| anyhow!("config is missing a valid [main] table"))?;
-    main.insert("mask_strongbox_feature".to_string(), toml::Value::Boolean(enabled));
+    main.insert(key.to_string(), toml::Value::Boolean(enabled));
     let contents = toml::to_string_pretty(&parsed.table)?;
     parse_config_file(&contents, false).context("refusing to write an invalid config.toml")?;
     if existing == contents {
@@ -1001,6 +1025,10 @@ pub struct MainConfig {
     /// Hide the StrongBox system feature for newly started processes and disable OMK's
     /// StrongBox level once KeyMint restarts.
     pub mask_strongbox_feature: bool,
+    /// Automatically re-issue and import the local RKP Keybox when the installed
+    /// remotely-provisioned certificate has at most one day of validity left.
+    /// Only applies while the installed Keybox is a Google remote (RKP) chain.
+    pub auto_renew_rkp_keybox: bool,
 }
 
 fn deserialize_ta_delay_range<'de, D>(deserializer: D) -> Result<[u16; 2], D::Error>
@@ -1023,6 +1051,7 @@ impl Default for MainConfig {
             force_skip_system_biometric_hat_verification: true,
             retire_stale_keybox_bound_keys: true,
             mask_strongbox_feature: false,
+            auto_renew_rkp_keybox: false,
         }
     }
 }
@@ -1592,6 +1621,27 @@ force_skip_system_biometric_hat_verification = true"#,
         let saved = fs::read_to_string(&path).unwrap();
         let parsed = parse_config_file(&saved, false).unwrap().config_file;
         assert!(parsed.main.mask_strongbox_feature);
+        assert_eq!(parsed.main.backend, original.main.backend);
+        assert_eq!(parsed.crypto.root_kek_seed, original.crypto.root_kek_seed);
+    }
+
+    #[test]
+    fn rkp_auto_renew_defaults_off_and_round_trips() {
+        assert!(!MainConfig::default().auto_renew_rkp_keybox);
+        let omitted: MainConfig = toml::from_str(r#"backend = "injector""#).unwrap();
+        assert!(!omitted.auto_renew_rkp_keybox);
+        let enabled: MainConfig = toml::from_str("auto_renew_rkp_keybox = true").unwrap();
+        assert!(enabled.auto_renew_rkp_keybox);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let original = ConfigFile::default();
+        fs::write(&path, toml::to_string_pretty(&original).unwrap()).unwrap();
+        set_main_bool_to_path(&path, "auto_renew_rkp_keybox", true).unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        let parsed = parse_config_file(&saved, false).unwrap().config_file;
+        assert!(parsed.main.auto_renew_rkp_keybox);
         assert_eq!(parsed.main.backend, original.main.backend);
         assert_eq!(parsed.crypto.root_kek_seed, original.crypto.root_kek_seed);
     }

@@ -994,6 +994,31 @@ fn handle_local_rkp_command(
             }
             local_rkp::worker(&directory).map(|()| String::new())
         }
+        // Periodic check invoked by the module daemon supervisor, not the
+        // WebUI. It is a no-op unless auto-renew is enabled in config.toml.
+        "--rkp-auto-renew" => {
+            if args.next().is_some() {
+                return Some(Err("RKP auto-renew check does not accept arguments".into()));
+            }
+            local_rkp::auto_renew_if_due()
+        }
+        "--webui-get-rkp-auto-renew" => {
+            if args.next().is_some() {
+                return Some(Err("--webui-get-rkp-auto-renew does not accept arguments".into()));
+            }
+            config::rkp_auto_renew_state_json()
+        }
+        "--webui-set-rkp-auto-renew" => {
+            let enabled = match args.next().as_deref() {
+                Some("0") => false,
+                Some("1") => true,
+                _ => return Some(Err("--webui-set-rkp-auto-renew expects 0 or 1".into())),
+            };
+            if args.next().is_some() {
+                return Some(Err("--webui-set-rkp-auto-renew accepts exactly one value".into()));
+            }
+            config::set_rkp_auto_renew(enabled).map(|()| "rkp_auto_renew_saved".into())
+        }
         _ => return None,
     };
     Some(result.map_err(|error| format!("{error:#}")))
@@ -1269,6 +1294,11 @@ mod tests {
             vec!["--webui-rkp-remove", "a", "--confirm-remove", "extra"],
             vec!["--rkp-native-worker"],
             vec!["--rkp-native-worker", "/tmp", "extra"],
+            vec!["--rkp-auto-renew", "extra"],
+            vec!["--webui-get-rkp-auto-renew", "extra"],
+            vec!["--webui-set-rkp-auto-renew"],
+            vec!["--webui-set-rkp-auto-renew", "2"],
+            vec!["--webui-set-rkp-auto-renew", "1", "extra"],
         ] {
             assert!(handle_local_rkp_command(args.into_iter().map(str::to_owned))
                 .unwrap()

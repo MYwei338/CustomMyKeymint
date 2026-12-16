@@ -688,6 +688,31 @@ export class Cli {
     }
   }
 
+  async getRkpAutoRenew(): Promise<boolean> {
+    const { keymint } = await this.#getHelperPaths()
+    const output = await this.#run(keymint, ['--webui-get-rkp-auto-renew'], 256)
+    const state = parseCanonicalJson(output, 'RKP auto-renew')
+    if (!isRecord(state) || !hasOnlyKeys(state, ['enabled']) || typeof state.enabled !== 'boolean') {
+      throw new Error('OMK returned an invalid RKP auto-renew state')
+    }
+    return state.enabled
+  }
+
+  async setRkpAutoRenew(enabled: boolean): Promise<void> {
+    const { keymint } = await this.#getHelperPaths()
+    const output = await this.#run(
+      keymint,
+      ['--webui-set-rkp-auto-renew', enabled ? '1' : '0'],
+      256,
+    )
+    if (output !== 'rkp_auto_renew_saved') {
+      throw new Error('OMK returned an unexpected RKP auto-renew result')
+    }
+    if (await this.getRkpAutoRenew() !== enabled) {
+      throw new Error('RKP auto-renew state did not match the saved value')
+    }
+  }
+
   /// Whether the Zygisk payload takes over the SOTER host instead of the
   /// injected local-identity broker. The two paths are mutually exclusive.
   async getSoterForge(): Promise<boolean> {

@@ -1,4 +1,6 @@
-//! Explicit, device-backed RKP issuance. No startup action, automatic import, or retries.
+//! Device-backed RKP issuance. Manual issuance never imports automatically;
+//! the opt-in auto-renew check re-issues and imports only when the installed
+//! remotely-provisioned certificate is about to expire.
 // Protocols adapted from Duck-ToolBox through 75f78866071287ecc749dcbbf53dbd2fc47b4e67 (MIT).
 use std::{
     fs::OpenOptions,
@@ -6,7 +8,7 @@ use std::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -183,6 +185,60 @@ pub fn issue(options: IssueOptions) -> Result<String> {
         "Certificates returned, but saving the local result failed; do not blindly issue again",
     )?;
     crate::local_rkp_artifacts::summary_json(&id)
+}
+
+/// Renew when the installed RKP certificate has at most one day left.
+const AUTO_RENEW_THRESHOLD_SECS: i64 = 24 * 60 * 60;
+
+fn renewal_due(not_after: i64, now: i64) -> bool {
+    not_after.saturating_sub(now) <= AUTO_RENEW_THRESHOLD_SECS
+}
+
+/// Periodic auto-renew check, invoked by the module daemon supervisor.
+///
+/// No-op unless `[main].auto_renew_rkp_keybox` is enabled and the installed
+/// Keybox is a Google remotely-provisioned chain whose leaf certificate has
+/// at most one day of validity left (already-expired counts as due). When
+/// due, a fresh Keybox is issued with the automatic protocol selection and
+/// imported immediately; the daemon's keybox.xml watcher reloads it without
+/// a restart. Failures are reported to the caller and retried on the next
+/// scheduled check; a staged result that could not be imported is kept for
+/// manual import instead of being discarded.
+pub fn auto_renew_if_due() -> Result<String> {
+    if !crate::config::rkp_auto_renew_enabled()? {
+        return Ok("rkp_auto_renew_disabled".into());
+    }
+    let Some(not_after) = crate::keybox::installed_rkp_keybox_expiry()? else {
+        return Ok("rkp_auto_renew_not_applicable".into());
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    if !renewal_due(not_after, now) {
+        return Ok("rkp_auto_renew_not_due".into());
+    }
+    log::info!(
+        "RKP Keybox auto-renew due: installed certificate expires at {not_after}, now {now}"
+    );
+    let summary = issue(IssueOptions {
+        protocol: Protocol::Auto,
+        include_fingerprint: false,
+        fingerprint: None,
+    })?;
+    let id = serde_json::from_str::<serde_json::Value>(&summary)
+        .ok()
+        .and_then(|value| value.get("id").and_then(|id| id.as_str()).map(str::to_string))
+        .ok_or_else(|| anyhow!("issued RKP result summary has no artifact ID"))?;
+    crate::local_rkp_artifacts::import(&id)
+        .context("auto-renew issued a Keybox but importing it failed; staged result kept")?;
+    if let Err(error) = crate::local_rkp_artifacts::remove(&id) {
+        log::warn!(
+            "auto-renew imported the new Keybox but could not remove the staged result: {error:#}"
+        );
+    }
+    log::info!("RKP Keybox auto-renew completed");
+    Ok("rkp_auto_renewed".into())
 }
 
 fn candidate_methods(protocol: Protocol) -> Result<Vec<Protocol>> {
@@ -483,6 +539,16 @@ pub fn worker(directory: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auto_renew_threshold_is_one_day() {
+        let now = 1_700_000_000;
+        assert!(!renewal_due(now + AUTO_RENEW_THRESHOLD_SECS + 1, now));
+        assert!(renewal_due(now + AUTO_RENEW_THRESHOLD_SECS, now));
+        assert!(renewal_due(now + 1, now));
+        assert!(renewal_due(now, now));
+        assert!(renewal_due(now - 86_400, now));
+    }
+
     #[test]
     fn protocol_selection_rejects_unknown_input() {
         for mode in ["auto", "v1", "v2", "v1-native"] {
