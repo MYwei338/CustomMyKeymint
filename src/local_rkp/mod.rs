@@ -33,7 +33,6 @@ mod status;
 mod v1;
 pub mod verify;
 
-const SERVER: &str = "https://remoteprovisioning.googleapis.com/v1";
 const MAX_HTTP_BODY: usize = 256 * 1024;
 pub(super) const BUFFER_SIZE: usize = 0xa000;
 const MAX_CHAIN: usize = 0x4000;
@@ -151,11 +150,15 @@ pub fn issue(options: IssueOptions) -> Result<String> {
         (int(-2), bytes(&point[1..33])),
         (int(-3), bytes(&point[33..])),
     ]);
-    let eek = fetch_eek(&fingerprint)?;
+    // Resolve the configured endpoint once so the challenge fetch and the
+    // submission always go to the same server. No fallback to the other
+    // endpoint on failure.
+    let server = crate::config::rkp_server()?.base_url();
+    let eek = fetch_eek(server, &fingerprint)?;
     let mut last_error = None;
     let mut csr = None;
     // Fallback is allowed only for LOCAL CSR construction failures. Once submitted to
-    // Google, every failure is final, including a parse/validation/storage failure.
+    // the RKP server, every failure is final, including a parse/validation/storage failure.
     let mut chosen = None;
     for method in methods {
         match build_csr(method, &eek, &public, metadata) {
@@ -177,7 +180,7 @@ pub fn issue(options: IssueOptions) -> Result<String> {
     if let Some(method) = chosen {
         log::info!("RKP issuance using {method:?}");
     }
-    let signed = submit(&csr, &eek.challenge)?;
+    let signed = submit(server, &csr, &eek.challenge)?;
     let chain = order_chain(&signed, point).context(SUBMISSION_UNKNOWN)?;
     let xml = keybox_xml(private.as_ref(), &chain);
     validate_issued_xml(xml.as_bytes()).context(SUBMISSION_UNKNOWN)?;
@@ -320,7 +323,7 @@ fn validate_v2(csr: &[u8], challenge: &[u8], public: &Value) -> Result<()> {
     Ok(())
 }
 
-fn post(route: &str, body: &[u8], submission: bool) -> Result<Vec<u8>> {
+fn post(server: &str, route: &str, body: &[u8], submission: bool) -> Result<Vec<u8>> {
     // Fresh agent per POST: no pooled stale connection and no automatic redirect or
     // alternate endpoint. A POST is never retried by this feature.
     let client: ureq::Agent = ureq::Agent::config_builder()
@@ -331,7 +334,7 @@ fn post(route: &str, body: &[u8], submission: bool) -> Result<Vec<u8>> {
         .build()
         .into();
     let mut response = client
-        .post(format!("{SERVER}:{route}"))
+        .post(format!("{server}:{route}"))
         .header("Content-Type", "application/cbor")
         .header("Accept", "application/cbor")
         .header("Accept-Encoding", "identity")
@@ -363,12 +366,12 @@ fn post(route: &str, body: &[u8], submission: bool) -> Result<Vec<u8>> {
     }
 }
 
-fn fetch_eek(fingerprint: &str) -> Result<Eek> {
+fn fetch_eek(server: &str, fingerprint: &str) -> Result<Eek> {
     let payload = encode(&Value::Map(vec![
         (Value::Text("fingerprint".into()), Value::Text(fingerprint.into())),
         (Value::Text("id".into()), int(42)),
     ]))?;
-    parse_eek(&post("fetchEekChain", &payload, false)?)
+    parse_eek(&post(server, "fetchEekChain", &payload, false)?)
         .map_err(|_| anyhow!("RKP server returned an invalid challenge or EEK chain"))
 }
 
@@ -407,12 +410,12 @@ fn parse_eek(body: &[u8]) -> Result<Eek> {
     Ok(eek)
 }
 
-fn submit(csr: &[u8], challenge: &[u8]) -> Result<Vec<u8>> {
+fn submit(server: &str, csr: &[u8], challenge: &[u8]) -> Result<Vec<u8>> {
     // URL-safe base64 has no reserved characters except its padding. Match the
     // upstream URL query encoder without introducing a second URL dependency.
     let encoded = URL_SAFE.encode(challenge).replace('=', "%3D");
     let route = format!("signCertificates?challenge={encoded}");
-    parse_signed(&post(&route, csr, true)?).map_err(|_| anyhow!(SUBMISSION_UNKNOWN))
+    parse_signed(&post(server, &route, csr, true)?).map_err(|_| anyhow!(SUBMISSION_UNKNOWN))
 }
 
 fn parse_signed(body: &[u8]) -> Result<Vec<u8>> {

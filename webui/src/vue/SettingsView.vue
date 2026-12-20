@@ -33,7 +33,7 @@ import {
   type PaletteStyle,
 } from '../appearance'
 import { i18n } from '../i18n'
-import type { Cli } from '../cli'
+import type { Cli, RkpServer } from '../cli'
 import { afterPaint } from '../app_list/app_list'
 
 interface Choice<T extends string> {
@@ -120,9 +120,22 @@ const strongboxFeatureMask = ref<boolean | null>(null)
 const strongboxFeatureMaskBusy = ref(false)
 const rkpAutoRenew = ref<boolean | null>(null)
 const rkpAutoRenewBusy = ref(false)
+const RKP_SERVER_CHOICES: readonly Choice<RkpServer>[] = [
+  { value: 'google', labelKey: 'settings_rkp_server_google', fallback: 'Google (official)' },
+  { value: 'grapheneos', labelKey: 'settings_rkp_server_grapheneos', fallback: 'GrapheneOS (proxy)' },
+]
+const rkpServer = ref<RkpServer | null>(null)
+const rkpServerBusy = ref(false)
+const rkpServerItems = computed<string[]>(() =>
+  RKP_SERVER_CHOICES.map(choice => translate(choice.labelKey, choice.fallback)),
+)
+const rkpServerIndex = computed(() =>
+  Math.max(0, RKP_SERVER_CHOICES.findIndex(choice => choice.value === rkpServer.value)),
+)
 
 onMounted(() => { void loadStrongboxFeatureMask() })
 onMounted(() => { void loadRkpAutoRenew() })
+onMounted(() => { void loadRkpServer() })
 
 async function loadStrongboxFeatureMask(): Promise<void> {
   try {
@@ -189,6 +202,40 @@ async function setRkpAutoRenew(enabled: boolean): Promise<void> {
     })
   } finally {
     rkpAutoRenewBusy.value = false
+  }
+}
+
+async function loadRkpServer(): Promise<void> {
+  try {
+    rkpServer.value = await props.cli.getRkpServer()
+  } catch (error) {
+    void showSnackbar({
+      message: error instanceof Error ? error.message : String(error),
+      duration: 6000,
+    })
+  }
+}
+
+async function selectRkpServer(index: number): Promise<void> {
+  const server = RKP_SERVER_CHOICES[index]?.value
+  if (!server || rkpServerBusy.value || rkpServer.value === null || server === rkpServer.value) {
+    return
+  }
+  rkpServerBusy.value = true
+  try {
+    await props.cli.setRkpServer(server)
+    rkpServer.value = server
+    void showSnackbar({
+      message: translate('settings_rkp_server_saved', 'Saved.'),
+      duration: 3000,
+    })
+  } catch (error) {
+    void showSnackbar({
+      message: error instanceof Error ? error.message : String(error),
+      duration: 6000,
+    })
+  } finally {
+    rkpServerBusy.value = false
   }
 }
 
@@ -521,6 +568,21 @@ onBeforeUnmount(() => {
               <span class="settings-preference-icon"><MiuixIcon :icon="Tune" :size="22" /></span>
             </template>
           </MiuixSwitchPreference>
+          <div class="settings-divider"><MiuixDivider /></div>
+          <div class="settings-dropdown">
+            <span class="settings-preference-icon" aria-hidden="true"><MiuixIcon :icon="Tune" :size="22" /></span>
+            <MiuixDropdownPreference
+              :model-value="rkpServerIndex"
+              :disabled="rkpServer === null || rkpServerBusy"
+              :title="translate('settings_rkp_server', 'RKP server')"
+              :summary="translate(
+                'settings_rkp_server_desc',
+                'Endpoint used to issue RKP Keyboxes. Choose the GrapheneOS proxy if the Google endpoint is unreachable. No automatic fallback.',
+              )"
+              :items="rkpServerItems"
+              @update:model-value="selectRkpServer"
+            />
+          </div>
         </MiuixCard>
       </section>
 

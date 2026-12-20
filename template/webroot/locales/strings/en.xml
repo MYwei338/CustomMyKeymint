@@ -77,6 +77,14 @@
     <string name="pif_choose_device">Choose a Pixel device</string>
     <string name="pif_random_device">Random</string>
     <string name="pif_refresh_devices">Refresh list</string>
+    <string name="pif_import_file">Import PIF fingerprint file</string>
+    <string name="pif_import_file_desc">Choose a .pif.prop or JSON profile; imported values replace the current PIF configuration.</string>
+    <string name="pif_import_empty">Selected PIF file is empty.</string>
+    <string name="pif_import_too_large">Selected PIF file exceeds the 64 KiB limit.</string>
+    <string name="pif_preview_import_unavailable">PIF file import is available on the device only.</string>
+    <string name="prompt_pif_imported">PIF fingerprint imported: %1$s · security patch %2$s.</string>
+    <string name="prompt_pif_options_updated">PIF spoof options updated: %1$s · security patch %2$s.</string>
+    <string name="prompt_pif_import_error">Failed to import PIF fingerprint: %s</string>
     <string name="pif_preview_apply">Preview changes</string>
     <string name="pif_preview_applied">Preview updated only; no phone settings were changed.</string>
     <string name="pif_applying">Applying…</string>
@@ -214,6 +222,11 @@
 <string name="settings_rkp_auto_renew">Auto-renew RKP Keybox</string>
 <string name="settings_rkp_auto_renew_desc">When the installed remotely-provisioned Keybox certificate has at most one day of validity left, automatically issue and import a fresh one. Checked hourly.</string>
 <string name="settings_rkp_auto_renew_saved">Saved.</string>
+<string name="settings_rkp_server">RKP server</string>
+<string name="settings_rkp_server_desc">Endpoint used to issue RKP Keyboxes. Choose the GrapheneOS proxy if the Google endpoint is unreachable. No automatic fallback.</string>
+<string name="settings_rkp_server_google">Google (official)</string>
+<string name="settings_rkp_server_grapheneos">GrapheneOS (proxy)</string>
+<string name="settings_rkp_server_saved">Saved.</string>
 <string name="settings_export_logs">Export logs</string>
 <string name="settings_export_logs_desc">Collect OMK logs into a support archive on shared storage</string>
 <string name="prompt_logs_exported">Logs exported to %s</string>

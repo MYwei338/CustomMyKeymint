@@ -14,6 +14,7 @@ type HelperPaths = { abi: SupportedAbi, inject: string, keymint: string }
 const KEYBOX_BASE64_CHUNK_BYTES = 48 * 1024
 const MAX_BULLETIN_BYTES = 2 * 1024 * 1024
 const MAX_PIF_CATALOG_BYTES = 64 * 1024
+const MAX_PIF_IMPORT_BYTES = 64 * 1024
 const MAX_PIF_STATE_BYTES = 2 * 1024
 const MAX_DIAGNOSTICS_JSON_BYTES = 8 * 1024
 const MAX_KEYBOX_INSPECTOR_JSON_BYTES = 32 * 1024
@@ -52,6 +53,7 @@ export type PifFingerprintState = {
 } | EnabledPifFingerprintState
 
 export type KeyboxSource = 'google_hardware' | 'google_remote' | 'unknown'
+export type RkpServer = 'google' | 'grapheneos'
 export type KeyboxLevel = 'tee' | 'strongbox' | 'unknown'
 export interface SoterIdentityState {
   version: number
@@ -713,6 +715,31 @@ export class Cli {
     }
   }
 
+  async getRkpServer(): Promise<RkpServer> {
+    const { keymint } = await this.#getHelperPaths()
+    const output = await this.#run(keymint, ['--webui-get-rkp-server'], 256)
+    const state = parseCanonicalJson(output, 'RKP server')
+    if (
+      !isRecord(state)
+      || !hasOnlyKeys(state, ['server'])
+      || (state.server !== 'google' && state.server !== 'grapheneos')
+    ) {
+      throw new Error('OMK returned an invalid RKP server state')
+    }
+    return state.server
+  }
+
+  async setRkpServer(server: RkpServer): Promise<void> {
+    const { keymint } = await this.#getHelperPaths()
+    const output = await this.#run(keymint, ['--webui-set-rkp-server', server], 256)
+    if (output !== 'rkp_server_saved') {
+      throw new Error('OMK returned an unexpected RKP server result')
+    }
+    if (await this.getRkpServer() !== server) {
+      throw new Error('RKP server state did not match the saved value')
+    }
+  }
+
   /// Whether the Zygisk payload takes over the SOTER host instead of the
   /// injected local-identity broker. The two paths are mutually exclusive.
   async getSoterForge(): Promise<boolean> {
@@ -1009,7 +1036,7 @@ export class Cli {
     product: string,
     spoofBuild = true,
     spoofProps = true,
-    spoofVendingBuild = false,
+    spoofVendingBuild = true,
   ): Promise<EnabledPifFingerprintState> {
     if (!isPifProduct(product)) throw new Error('Invalid PIF product')
     if (typeof spoofBuild !== 'boolean' || typeof spoofProps !== 'boolean'
@@ -1028,6 +1055,61 @@ export class Cli {
     const state = parsePifState(output)
     if (!state.enabled || state.product !== product
         || state.spoof_build !== spoofBuild || state.spoof_props !== spoofProps
+        || state.spoof_vending_build !== spoofVendingBuild) {
+      throw new Error('OMK returned an unexpected PIF fingerprint state')
+    }
+    return state
+  }
+
+  async importPifFingerprint(
+    contents: Uint8Array,
+    spoofBuild = true,
+    spoofProps = true,
+    spoofVendingBuild = true,
+  ): Promise<EnabledPifFingerprintState> {
+    if (contents.byteLength === 0) throw new Error('Selected PIF file is empty')
+    if (contents.byteLength > MAX_PIF_IMPORT_BYTES) {
+      throw new Error('Selected PIF file exceeds the 64 KiB limit')
+    }
+    if (typeof spoofBuild !== 'boolean' || typeof spoofProps !== 'boolean'
+        || typeof spoofVendingBuild !== 'boolean') {
+      throw new Error('Invalid PIF spoofing options')
+    }
+    const payload = encodeBase64Bytes(contents)
+    const { keymint } = await this.#getHelperPaths()
+    const output = await this.#run(
+      keymint,
+      [
+        '--webui-import-pif-fingerprint', payload,
+        spoofBuild ? '1' : '0', spoofProps ? '1' : '0', spoofVendingBuild ? '1' : '0',
+      ],
+      MAX_PIF_STATE_BYTES,
+    )
+    const state = parsePifState(output)
+    if (!state.enabled) throw new Error('OMK returned an unexpected PIF fingerprint state')
+    return state
+  }
+
+  async updatePifFingerprintOptions(
+    spoofBuild: boolean,
+    spoofProps: boolean,
+    spoofVendingBuild: boolean,
+  ): Promise<EnabledPifFingerprintState> {
+    if (typeof spoofBuild !== 'boolean' || typeof spoofProps !== 'boolean'
+        || typeof spoofVendingBuild !== 'boolean') {
+      throw new Error('Invalid PIF spoofing options')
+    }
+    const { keymint } = await this.#getHelperPaths()
+    const output = await this.#run(
+      keymint,
+      [
+        '--webui-update-pif-options',
+        spoofBuild ? '1' : '0', spoofProps ? '1' : '0', spoofVendingBuild ? '1' : '0',
+      ],
+      MAX_PIF_STATE_BYTES,
+    )
+    const state = parsePifState(output)
+    if (!state.enabled || state.spoof_build !== spoofBuild || state.spoof_props !== spoofProps
         || state.spoof_vending_build !== spoofVendingBuild) {
       throw new Error('OMK returned an unexpected PIF fingerprint state')
     }

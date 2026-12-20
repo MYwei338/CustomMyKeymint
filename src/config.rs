@@ -460,6 +460,7 @@ fn start_config_watcher() -> Result<()> {
     file_watch::spawn_path_watcher(
         "omk-config-watch",
         PathBuf::from(CONFIG_PATH),
+        false,
         reload_runtime_config,
     )
 }
@@ -883,11 +884,39 @@ pub fn set_rkp_auto_renew(enabled: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn rkp_server() -> Result<RkpServer> {
+    Ok(load_config_file()?.main.rkp_server)
+}
+
+pub fn rkp_server_state_json() -> Result<String> {
+    serde_json::to_string(&serde_json::json!({
+        "server": rkp_server()?.to_string()
+    }))
+    .context("failed to encode RKP server state")
+}
+
+pub fn set_rkp_server(server: RkpServer) -> Result<()> {
+    if unsafe { libc::geteuid() } != 0 {
+        bail!("saving RKP server settings requires root");
+    }
+    // No restart: issuance reads config.toml when it runs.
+    set_main_value_to_path(
+        Path::new(CONFIG_PATH),
+        "rkp_server",
+        toml::Value::String(server.to_string()),
+    )?;
+    Ok(())
+}
+
 fn set_strongbox_feature_mask_to_path(path: &Path, enabled: bool) -> Result<bool> {
     set_main_bool_to_path(path, "mask_strongbox_feature", enabled)
 }
 
 fn set_main_bool_to_path(path: &Path, key: &str, enabled: bool) -> Result<bool> {
+    set_main_value_to_path(path, key, toml::Value::Boolean(enabled))
+}
+
+fn set_main_value_to_path(path: &Path, key: &str, value: toml::Value) -> Result<bool> {
     let _write_guard =
         CONFIG_FILE_WRITE_LOCK.lock().map_err(|_| anyhow!("config file write lock poisoned"))?;
     let existing = fs::read_to_string(path).context("failed to read config.toml")?;
@@ -897,7 +926,7 @@ fn set_main_bool_to_path(path: &Path, key: &str, enabled: bool) -> Result<bool> 
         .get_mut("main")
         .and_then(toml::Value::as_table_mut)
         .ok_or_else(|| anyhow!("config is missing a valid [main] table"))?;
-    main.insert(key.to_string(), toml::Value::Boolean(enabled));
+    main.insert(key.to_string(), value);
     let contents = toml::to_string_pretty(&parsed.table)?;
     parse_config_file(&contents, false).context("refusing to write an invalid config.toml")?;
     if existing == contents {
@@ -1000,6 +1029,68 @@ impl std::str::FromStr for Backend {
     }
 }
 
+/// Remote provisioning endpoint used for local RKP issuance. The GrapheneOS
+/// host is a reverse proxy mirroring the Google API for regions where the
+/// official endpoint is unreachable. Selection is explicit; issuance never
+/// falls back to the other endpoint on failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RkpServer {
+    #[default]
+    Google,
+    GrapheneOs,
+}
+
+impl RkpServer {
+    pub fn base_url(self) -> &'static str {
+        match self {
+            RkpServer::Google => "https://remoteprovisioning.googleapis.com/v1",
+            RkpServer::GrapheneOs => "https://remoteprovisioning.grapheneos.org/v1",
+        }
+    }
+}
+
+impl Serialize for RkpServer {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for RkpServer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        value
+            .parse()
+            .map_err(|()| serde::de::Error::custom(format!("unknown RKP server {value:?}")))
+    }
+}
+
+impl std::fmt::Display for RkpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RkpServer::Google => write!(f, "google"),
+            RkpServer::GrapheneOs => write!(f, "grapheneos"),
+        }
+    }
+}
+
+impl std::str::FromStr for RkpServer {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "google" => Ok(RkpServer::Google),
+            "grapheneos" => Ok(RkpServer::GrapheneOs),
+            _ => Err(()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct MainConfig {
@@ -1029,6 +1120,10 @@ pub struct MainConfig {
     /// remotely-provisioned certificate has at most one day of validity left.
     /// Only applies while the installed Keybox is a Google remote (RKP) chain.
     pub auto_renew_rkp_keybox: bool,
+    /// Endpoint for local RKP issuance (manual and auto-renew): Google's
+    /// official remote provisioning service, or the GrapheneOS reverse proxy
+    /// mirroring it. No automatic fallback between the two.
+    pub rkp_server: RkpServer,
 }
 
 fn deserialize_ta_delay_range<'de, D>(deserializer: D) -> Result<[u16; 2], D::Error>
@@ -1052,6 +1147,7 @@ impl Default for MainConfig {
             retire_stale_keybox_bound_keys: true,
             mask_strongbox_feature: false,
             auto_renew_rkp_keybox: false,
+            rkp_server: RkpServer::Google,
         }
     }
 }
@@ -1642,6 +1738,33 @@ force_skip_system_biometric_hat_verification = true"#,
         let saved = fs::read_to_string(&path).unwrap();
         let parsed = parse_config_file(&saved, false).unwrap().config_file;
         assert!(parsed.main.auto_renew_rkp_keybox);
+        assert_eq!(parsed.main.backend, original.main.backend);
+        assert_eq!(parsed.crypto.root_kek_seed, original.crypto.root_kek_seed);
+    }
+
+    #[test]
+    fn rkp_server_defaults_to_google_and_round_trips() {
+        assert_eq!(MainConfig::default().rkp_server, RkpServer::Google);
+        let omitted: MainConfig = toml::from_str(r#"backend = "injector""#).unwrap();
+        assert_eq!(omitted.rkp_server, RkpServer::Google);
+        let proxy: MainConfig = toml::from_str(r#"rkp_server = "grapheneos""#).unwrap();
+        assert_eq!(proxy.rkp_server, RkpServer::GrapheneOs);
+        assert!(toml::from_str::<MainConfig>(r#"rkp_server = "other""#).is_err());
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let original = ConfigFile::default();
+        fs::write(&path, toml::to_string_pretty(&original).unwrap()).unwrap();
+        set_main_value_to_path(
+            &path,
+            "rkp_server",
+            toml::Value::String(RkpServer::GrapheneOs.to_string()),
+        )
+        .unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        let parsed = parse_config_file(&saved, false).unwrap().config_file;
+        assert_eq!(parsed.main.rkp_server, RkpServer::GrapheneOs);
         assert_eq!(parsed.main.backend, original.main.backend);
         assert_eq!(parsed.crypto.root_kek_seed, original.crypto.root_kek_seed);
     }

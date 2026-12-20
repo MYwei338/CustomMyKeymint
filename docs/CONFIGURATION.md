@@ -368,10 +368,28 @@ downloads a Pixel device list from
 `KOWX712/PlayIntegrityFix`'s `bot/device_list.json`, then downloads the selected
 `bot/device_prop/<product>.prop`. The upstream bot refreshes these records
 daily from Google's Android preview pages, Android Flash Tool Canary metadata,
-and Pixel security bulletin. The helper first tries the exact GitHub Raw path
-and then the exact jsDelivr path. It does not run the upstream Autopif shell
-script and does not require a device-provided `curl`, `wget`, or shell download
-tool.
+and Pixel security bulletin. The helper uses the upstream WebUI fallback chain:
+the exact jsDelivr `@bot` path, then the exact GitHub Raw path, then the
+`gh.sevencdn.com` mirror of that Raw path. Selecting **Random** resolves to one
+concrete device in the loaded catalog, excluding the current selection when
+another device exists; Apply then fetches that product's profile. It does not
+run the upstream Autopif shell script and does not require a device-provided
+`curl`, `wget`, or shell download tool.
+
+The same action can import a local PIF profile through the WebUI file picker.
+A `.pif.prop` or JSON object is accepted up to 64 KiB. Text profiles may contain
+`#` comments and the Build Fields, System Properties, and Advanced Settings
+sections used by PlayIntegrityFix-style custom profiles. JSON may use the same
+uppercase field names or the canonical OMK profile's lowercase names. Import
+requires `FINGERPRINT`, `MANUFACTURER`, `MODEL`, and `SECURITY_PATCH`;
+optional `DEVICE_INITIAL_SDK_INT` (or `ro.product.first_api_level`) supplies the
+launch SDK. Explicit Build fields and `ro.*` fields that disagree with the
+fingerprint are rejected, as are enabled `spoofProvider`, `spoofSignature`,
+`spoofVendingSdk`, and `spoofVendingFinger` settings. File values for
+`spoofBuild`, `spoofProps`, and `spoofVendingBuild` override the WebUI switch
+values; omitted settings keep the current switch values. Other unsupported
+fields are ignored. The imported profile uses the same validated JSON, atomic
+replacement, read-back, and target-process refresh path as a downloaded profile.
 
 The native helper accepts only the fixed feed paths, validates every catalog
 entry, requires `FINGERPRINT`, `MANUFACTURER`, `MODEL`, and `SECURITY_PATCH`
@@ -379,7 +397,7 @@ in a profile, and accepts optional `DEVICE_INITIAL_SDK_INT` launch-SDK metadata
 as a positive 32-bit decimal integer. Unknown keys, duplicate keys, and missing
 required fields are rejected. The launch-SDK metadata is retained in the profile;
 when absent, the product's initial API level defaults to `32`, following
-PlayIntegrityFix `v4.9-inject-s`. Native property spoofing uses that value for
+PlayIntegrityFix `v4.10-inject-s`. Native property spoofing uses that value for
 `ro.product.first_api_level` and `32` for `ro.board.first_api_level`, without
 overriding other API-level properties. GMS Build spoofing writes the same
 launch-SDK value to the integer `Build.VERSION.DEVICE_INITIAL_SDK_INT` field.
@@ -416,18 +434,25 @@ The complete candidate is atomically stored at
 failed write leaves the previous profile unchanged. The WebUI controls Java
 Build spoofing and native property spoofing independently for Google Play
 services through **Spoof Build** and **Spoof Props**; both default to on.
-A separate **Spoof Build (Play Store)** switch defaults to off and applies all
+A separate **Spoof Build (Play Store)** switch defaults to on for newly created
+profiles and applies all
 12 string fields listed above and the three derived type flags inside the Play
 Store, including model, product, device, fingerprint, release, build ID, and
 security patch. It does not change the store's launch SDK, running SDK, or
 native properties, and is independent
 of the two GMS switches. All three switches can be enabled together.
-Changes take effect only after Apply succeeds. Turning off the main switch
-removes the profile. The profile uses schema version 2; canonical version-1
+Changes take effect only after Apply succeeds. When the dialog's device
+selection has not changed, Apply updates only the three switch values on the
+current profile and preserves its fingerprint, including an imported profile.
+Selecting a device or Random fetches that product's upstream profile before
+applying the switches. Turning off the main switch removes the profile. The
+profile uses schema version 2; canonical version-1
 profiles remain readable without a rewrite and default to both paths enabled.
-The optional `spoof_vending_build` boolean defaults to false and is omitted
-from canonical JSON when false. Profiles without this option leave Play Store
-spoofing disabled.
+New downloaded and imported profiles initialize `spoof_vending_build` to true,
+and an enabled WebUI session defaults its switch to on while the profile is
+disabled. Profiles missing this option are still read as false, so existing
+legacy profiles keep Play Store spoofing disabled. The option is omitted from
+canonical JSON when false and written explicitly when true.
 Version-2 profiles require the matching Zygisk payload; reboot after installing
 an updated module before applying the new options.
 This state file is not part of either OMK TOML schema. OMK packages its own
@@ -545,6 +570,9 @@ mask_strongbox_feature = false
 # Automatically re-issue and import the local RKP Keybox when the installed
 # remotely-provisioned certificate has at most one day of validity left.
 auto_renew_rkp_keybox = false
+# Endpoint for local RKP issuance: "google" (official) or "grapheneos"
+# (GrapheneOS reverse proxy mirroring the Google API). No automatic fallback.
+rkp_server = "google"
 
 [crypto]
 # Redacted placeholders only. Keep the generated 64-character values.
@@ -702,9 +730,14 @@ total calls to a hardware timing interval, or guarantee a detector result.
 
 #### `retire_stale_keybox_bound_keys`
 
-When `true`, changing the active `keybox.xml` retires dedicated `ATTEST_KEY`
-entries bound to the previous keybox identity. The default is `true`. Ordinary
-application signing keys, including passkey credentials, are retained.
+When `true` (the default), changing the effective keybox retires dedicated
+`ATTEST_KEY` entries bound to the previous identity for that security level.
+Ordinary application signing keys, including passkey credentials, are retained.
+StrongBox has its own identity when `keybox_strongbox.xml` is loaded and
+follows TEE's identity when the optional file is absent.
+
+The first valid keybox scan records the effective identity for each level.
+Retirement starts when a later scan finds a different identity for that level.
 
 Set it to `false` only when dedicated attestation keys must remain stored across
 keybox changes. This does not replace their existing certificate identity with
@@ -1042,6 +1075,7 @@ empty value is valid. Its absence does not invalidate an available IMEI.
 | `[main].log_level` | Restart keymint. |
 | `[main].mask_strongbox_feature` | Restart keymint from the WebUI toggle for the OMK StrongBox level, and reboot the device before the hidden feature disappears from the system feature list. |
 | `[main].auto_renew_rkp_keybox` | Applies to the next hourly auto-renew check; no restart required. |
+| `[main].rkp_server` | Applies to the next RKP issuance (manual or auto-renew); no restart required. |
 | `[main].force_skip_system_biometric_hat_verification` | Applies to new checks after a valid save. |
 | `[main].ta_operation_delay_ms`, `ta_generation_delay_ms`, `ta_control_delay_ms` | Apply to new TA calls after a valid save; invalid ranges retain the previous configuration. |
 | All `[crypto]` fields | Restart keymint; changing values can make keys unusable. |
@@ -1051,6 +1085,25 @@ empty value is valid. Its absence does not invalidate an available IMEI.
 | All `[device]` fields | Restart keymint to rebuild the cached ID snapshot. |
 | `vb_key` from `"random"` to `"auto"` | Restart keymint to reuse its saved auto snapshot; reboot the device if none exists. |
 | `vb_hash` from `"random"` to `"auto"` | Reboot the whole device. |
+
+### Independent StrongBox keybox
+
+TEE uses `/data/misc/keystore/omk/keybox.xml`. StrongBox can use the optional
+`/data/misc/keystore/omk/keybox_strongbox.xml` instead. The optional file must
+contain a valid StrongBox attestation-signing private key and its matching
+certificate chain, with at least one complete RSA or EC entry. A certificate
+chain alone is insufficient; renaming a TEE file does not change its issuer.
+
+The file is not created automatically. When it is absent, StrongBox uses the
+main keybox. Both files are watched for updates. Creating, replacing, or
+removing the optional file changes the effective StrongBox identity. An invalid
+update retains the last valid StrongBox override until the file is removed.
+Use an atomic replacement and keep ownership `keystore:keystore`, permissions
+`0600`, and the existing keystore-data SELinux context.
+
+The WebUI's existing keybox import and local RKP publication update the main
+TEE file. They do not replace the independent StrongBox file. See
+`retire_stale_keybox_bound_keys` for per-level attestation-key retirement.
 
 ### StrongBox feature mask
 
@@ -1709,12 +1762,17 @@ key binding. V1 encrypted evidence can only be validated fully by the server.
 
 Every issuance requires a separate confirmation. The helper sends the real
 `ro.build.fingerprint` (or an explicit per-issuance override), generated public
-key and device RKP evidence only to
+key and device RKP evidence only to the endpoint selected by
+`[main].rkp_server` (Settings page **RKP server**): Google's official
 `https://remoteprovisioning.googleapis.com/v1:fetchEekChain` and
-`https://remoteprovisioning.googleapis.com/v1:signCertificates` over verified
-HTTPS. It never uploads the software private key. Redirects and automatic
-signing retries are disabled. A timeout, malformed response or failed save
-after submission must not be treated as permission to retry blindly.
+`https://remoteprovisioning.googleapis.com/v1:signCertificates` by default, or
+the same paths on `https://remoteprovisioning.grapheneos.org` (the GrapheneOS
+reverse proxy mirroring the Google API) when `rkp_server = "grapheneos"`, over
+verified HTTPS. The endpoint is resolved once per issuance and never falls
+back to the other host on failure. It never uploads the software private
+key. Redirects and automatic signing retries are disabled. A timeout,
+malformed response or failed save after submission must not be treated as
+permission to retry blindly.
 Each network operation is bounded to 30 seconds and 256 KiB of response;
 each local bridge/worker is bounded to 30 seconds.
 
@@ -1791,8 +1849,9 @@ watcher hot-reloads it without a restart, and the staged result is removed
 after a successful import. A failed check (for example, no network) changes
 nothing and is retried on the next hourly run. If issuance succeeds but the
 import fails, the staged result is kept for manual import. Each renewal is a
-new submission to Google's provisioning server and replaces the attestation
-identity, with the same existing-key semantics as manual import.
+new submission to the selected RKP server (`[main].rkp_server`) and replaces
+the attestation identity, with the same existing-key semantics as manual
+import.
 
 The arm64 build embeds a DEX JAR compiled from `runtime/rkp/RkpV1Bridge.java`.
 Building requires the repository's nightly Rust toolchain, a JDK with
